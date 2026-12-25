@@ -1,5 +1,12 @@
 import { redis } from './redis';
 
+export interface ModEvent {
+  kind: 'warn' | 'ban' | 'unban';
+  text: string;
+  at: number;
+  until?: number | null; // null = دائمی
+}
+
 export interface PublicUser {
   id: string;
   name: string;
@@ -7,6 +14,13 @@ export interface PublicUser {
   color: number;
   createdAt: number;
   vip: boolean;
+  // مدیریت/تنبیه — فیلدهای اختیاری تا اپ فعلی نشکند
+  banned?: boolean;
+  banUntil?: number | null; // null = دائمی
+  banReason?: string;
+  warnCount?: number;
+  lastWarning?: { text: string; at: number } | null;
+  modHistory?: ModEvent[];
 }
 
 interface StoredUser extends PublicUser {
@@ -15,7 +29,18 @@ interface StoredUser extends PublicUser {
 
 const userCountKey = 'u:count';
 
+function parseModHistory(raw?: string): ModEvent[] {
+  try {
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.slice(0, 50) : [];
+  } catch { return []; }
+}
+
 function toPublic(stored: Record<string, string>): PublicUser {
+  const banUntilRaw = Number(stored.banUntil) || 0; // 0=ندارد، -1=دائمی، >0=تا آن زمان
+  const banned = banUntilRaw === -1 || banUntilRaw > Date.now();
+  let lastWarning: { text: string; at: number } | null = null;
+  try { lastWarning = stored.lastWarning ? JSON.parse(stored.lastWarning) : null; } catch {}
   return {
     id: stored.id,
     name: stored.name,
@@ -23,7 +48,64 @@ function toPublic(stored: Record<string, string>): PublicUser {
     color: Number(stored.color) || 0,
     createdAt: Number(stored.createdAt) || Date.now(),
     vip: stored.vip === 'true' || stored.vip === '1',
+    banned,
+    banUntil: banned ? (banUntilRaw === -1 ? null : banUntilRaw) : null,
+    banReason: banned ? (stored.banReason || '') : '',
+    warnCount: Number(stored.warnCount) || 0,
+    lastWarning,
+    modHistory: parseModHistory(stored.modHistory),
   };
+}
+
+export function banMessage(u: PublicUser): string {
+  const reason = u.banReason ? ` دلیل: ${u.banReason}.` : '';
+  const until = u.banUntil
+    ? ` محدودیت تا ${new Date(u.banUntil).toLocaleDateString('fa-IR')} ادامه دارد.`
+    : ' این محدودیت دائمی است.';
+  return `حساب شما محدود شده است و نمی‌توانید کامنت یا امتیاز ثبت کنید.${reason}${until}`;
+}
+
+async function pushModEvent(id: string, ev: ModEvent): Promise<void> {
+  if (!redis) return;
+  const stored = await redis.hgetall<Record<string, string>>(userKey(id));
+  const history = [ev, ...parseModHistory(stored?.modHistory)].slice(0, 50);
+  await redis.hset(userKey(id), { modHistory: JSON.stringify(history) });
+}
+
+export async function warnUser(id: string, text: string): Promise<PublicUser | null> {
+  if (!redis) return null;
+  const clean = text.trim().slice(0, 300);
+  if (!clean) return null;
+  const stored = await redis.hgetall<Record<string, string>>(userKey(id));
+  if (!stored || !stored.id) return null;
+  const warnCount = (Number(stored.warnCount) || 0) + 1;
+  await redis.hset(userKey(id), {
+    warnCount,
+    lastWarning: JSON.stringify({ text: clean, at: Date.now() }),
+  });
+  await pushModEvent(id, { kind: 'warn', text: clean, at: Date.now() });
+  return getUserById(id);
+}
+
+/** days=null یعنی محدودیت دائمی */
+export async function banUser(id: string, days: number | null, reason: string): Promise<PublicUser | null> {
+  if (!redis) return null;
+  const stored = await redis.hgetall<Record<string, string>>(userKey(id));
+  if (!stored || !stored.id) return null;
+  const cleanReason = reason.trim().slice(0, 300);
+  const until = days === null ? -1 : Date.now() + Math.max(1, Math.min(3650, Math.floor(days))) * 24 * 3600 * 1000;
+  await redis.hset(userKey(id), { banUntil: until, banReason: cleanReason, banAt: Date.now() });
+  await pushModEvent(id, { kind: 'ban', text: cleanReason, at: Date.now(), until: until === -1 ? null : until });
+  return getUserById(id);
+}
+
+export async function unbanUser(id: string): Promise<PublicUser | null> {
+  if (!redis) return null;
+  const stored = await redis.hgetall<Record<string, string>>(userKey(id));
+  if (!stored || !stored.id) return null;
+  await redis.hset(userKey(id), { banUntil: 0, banReason: '' });
+  await pushModEvent(id, { kind: 'unban', text: 'رفع محدودیت', at: Date.now() });
+  return getUserById(id);
 }
 
 export const userCookieName = 'zingo_user';
@@ -184,7 +266,9 @@ export async function authenticate(
   if (!stored || !stored['id']) return generic;
   const ok = await verifyPassword(password, stored.pass);
   if (!ok) return generic;
-  return { user: toPublic(stored) };
+  const user = toPublic(stored);
+  if (user.banned) return { error: banMessage(user) };
+  return { user };
 }
 
 export async function getUserById(id: string): Promise<PublicUser | null> {

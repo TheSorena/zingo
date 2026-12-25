@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
   Shield, Lock, LogOut, Trash2, RefreshCw, MessageSquare,
-  Film, MonitorPlay, AlertTriangle, Reply, Users, Crown, Search, Megaphone, UserPlus, Send,
+  Film, MonitorPlay, AlertTriangle, Reply, Users, Crown, Search, Megaphone, UserPlus, Send, Ban, ShieldAlert, ShieldCheck, History,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -19,6 +19,7 @@ interface CommentItem {
   repliedAt?: number;
   member?: boolean;
   vip?: boolean;
+  userId?: string;
 }
 
 interface AdminUser {
@@ -28,6 +29,12 @@ interface AdminUser {
   color: number;
   createdAt: number;
   vip: boolean;
+  banned?: boolean;
+  banUntil?: number | null;
+  banReason?: string;
+  warnCount?: number;
+  lastWarning?: { text: string; at: number } | null;
+  modHistory?: { kind: 'warn' | 'ban' | 'unban'; text: string; at: number; until?: number | null }[];
 }
 
 function timeAgo(ts: number): string {
@@ -65,7 +72,8 @@ export default function AdminPage() {
   const [noticeUntil, setNoticeUntil] = useState<number | null>(null);
   const [commentSearch, setCommentSearch] = useState('');
   const [commentTotal, setCommentTotal] = useState(0);
-  const [userFilter, setUserFilter] = useState<'all' | 'vip'>('all');
+  const [userFilter, setUserFilter] = useState<'all' | 'vip' | 'banned' | 'warned'>('all');
+  const [historyOf, setHistoryOf] = useState<string | null>(null);
   const [stats, setStats] = useState<{ users: number; vip: number; comments: number } | null>(null);
 
   const loadComments = useCallback(async () => {
@@ -171,6 +179,34 @@ export default function AdminPage() {
       setUsers([]); setUserTotal(0);
       toast.success(`${data.deleted ?? 0} کاربر حذف شد`);
       loadMeta();
+    } catch { toast.error('خطا در ارتباط با سرور'); }
+  };
+
+  const moderate = async (id: string, name: string, action: 'warn' | 'ban' | 'unban') => {
+    let payload: Record<string, unknown> = { id, action };
+    if (action === 'warn') {
+      const text = prompt(`متن اخطار به «${name}»:`, 'لطفاً در کامنت‌ها محترمانه بنویسید؛ تکرار فحاشی باعث محدودیت حساب می‌شود.');
+      if (!text?.trim()) return;
+      payload = { ...payload, text: text.trim() };
+    } else if (action === 'ban') {
+      const daysRaw = prompt(`مدت محدودیت «${name}» به روز (برای دائمی بنویس: دائمی):`, '7');
+      if (daysRaw === null) return;
+      const permanent = daysRaw.trim() === 'دائمی' || daysRaw.trim().toLowerCase() === 'permanent';
+      const days = permanent ? null : Number(daysRaw);
+      if (!permanent && (!Number.isFinite(days) || (days as number) < 1)) { toast.error('مدت نامعتبر است'); return; }
+      const reason = prompt('دلیل محدودیت:', 'فحاشی در کامنت‌ها');
+      if (reason === null) return;
+      if (!confirm(`«${name}» ${permanent ? 'به‌صورت دائمی' : `${days} روز`} محدود شود؟ دیگر نمی‌تواند وارد شود، کامنت بگذارد یا امتیاز دهد.`)) return;
+      payload = { ...payload, days, reason: reason.trim() };
+    } else if (!confirm(`محدودیت «${name}» رفع شود؟`)) return;
+    try {
+      const res = await fetch('/api/admin/users', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.user) { toast.error(data?.error || 'خطا در انجام عملیات'); return; }
+      setUsers((prev) => prev.map((x) => (x.id === id ? data.user : x)));
+      toast.success(action === 'warn' ? `به ${name} اخطار داده شد` : action === 'ban' ? `${name} محدود شد` : `محدودیت ${name} رفع شد`);
     } catch { toast.error('خطا در ارتباط با سرور'); }
   };
 
@@ -563,6 +599,18 @@ export default function AdminPage() {
                       <Reply className="h-3.5 w-3.5" />
                       {comment.reply ? 'ویرایش پاسخ' : 'پاسخ'}
                     </button>
+                    {comment.userId && (
+                      <>
+                        <button onClick={() => moderate(comment.userId!, comment.name, 'warn')}
+                          className="flex items-center gap-1 rounded-full bg-amber-500/10 px-3.5 py-1.5 text-xs font-bold text-amber-300 ring-1 ring-amber-400/30 hover:bg-amber-500/20">
+                          <ShieldAlert className="h-3.5 w-3.5" /> اخطار
+                        </button>
+                        <button onClick={() => moderate(comment.userId!, comment.name, 'ban')}
+                          className="flex items-center gap-1 rounded-full bg-red-500/10 px-3.5 py-1.5 text-xs font-bold text-red-300 ring-1 ring-red-400/30 hover:bg-red-500/20">
+                          <Ban className="h-3.5 w-3.5" /> محدود کن
+                        </button>
+                      </>
+                    )}
                     <button
                       onClick={() => handleDelete(comment.id)}
                       className="flex items-center gap-1 rounded-full bg-red-500/10 px-3.5 py-1.5 text-xs font-bold text-red-400 ring-1 ring-red-400/30 transition-all hover:bg-red-500/20"
@@ -643,7 +691,7 @@ export default function AdminPage() {
             />
           </div>
           <div className="flex gap-1 rounded-full bg-muted/60 p-1 text-xs font-bold">
-            {([['all','همه'],['vip','ویژه‌ها']] as const).map(([v,l]) => (
+            {([['all','همه'],['vip','ویژه‌ها'],['banned','محدودها'],['warned','اخطاردارها']] as const).map(([v,l]) => (
               <button key={v} onClick={() => setUserFilter(v)}
                 className={`rounded-full px-3 py-1.5 ${userFilter===v ? 'bg-gradient-to-l from-amber-500 to-rose-500 text-white' : 'text-muted-foreground'}`}>{l}</button>
             ))}
@@ -668,7 +716,7 @@ export default function AdminPage() {
         ) : (
           <div className="space-y-3">
             {users
-              .filter((u) => (userFilter === 'all' || u.vip) && (!userSearch.trim() || u.name.includes(userSearch.trim())))
+              .filter((u) => (userFilter === 'all' || (userFilter === 'vip' && u.vip) || (userFilter === 'banned' && u.banned) || (userFilter === 'warned' && (u.warnCount || 0) > 0)) && (!userSearch.trim() || u.name.includes(userSearch.trim()) || (u.displayName || '').includes(userSearch.trim())))
               .map((u) => (
                 <div key={u.id} className="glass rounded-2xl border border-border/60 p-4 flex flex-wrap items-center gap-3 transition-colors hover:border-primary/25">
                   <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-purple-700 text-white text-sm font-extrabold shadow-lg">
@@ -688,6 +736,22 @@ export default function AdminPage() {
                     <p className="text-[11px] text-muted-foreground/70">
                       عضویت: {new Date(u.createdAt).toLocaleDateString('fa-IR')}
                     </p>
+                    <p className="mt-1 flex flex-wrap gap-1">
+                      {u.banned ? (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-red-500/15 px-2 py-px text-[10px] font-bold text-red-300 ring-1 ring-red-400/40">
+                          <Ban className="h-3 w-3" /> محدود{u.banUntil ? ` تا ${new Date(u.banUntil).toLocaleDateString('fa-IR')}` : ' دائمی'}{u.banReason ? ` — ${u.banReason}` : ''}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-2 py-px text-[10px] font-bold text-emerald-400 ring-1 ring-emerald-500/30">
+                          <ShieldCheck className="h-3 w-3" /> فعال
+                        </span>
+                      )}
+                      {(u.warnCount || 0) > 0 && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-2 py-px text-[10px] font-bold text-amber-300 ring-1 ring-amber-400/40">
+                          <ShieldAlert className="h-3 w-3" /> {u.warnCount} اخطار
+                        </span>
+                      )}
+                    </p>
                   </div>
                   <button
                     onClick={() => toggleVip(u)}
@@ -700,13 +764,49 @@ export default function AdminPage() {
                     <Crown className="h-3.5 w-3.5" />
                     {u.vip ? 'حذف ویژه' : 'عضو ویژه کن'}
                   </button>
+                  <button onClick={() => moderate(u.id, u.name, 'warn')}
+                    className="flex items-center gap-1 rounded-full bg-amber-500/10 px-3.5 py-2 text-xs font-bold text-amber-300 ring-1 ring-amber-400/30 hover:bg-amber-500/20">
+                    <ShieldAlert className="h-3.5 w-3.5" /> اخطار
+                  </button>
+                  {u.banned ? (
+                    <button onClick={() => moderate(u.id, u.name, 'unban')}
+                      className="flex items-center gap-1 rounded-full bg-emerald-500/10 px-3.5 py-2 text-xs font-bold text-emerald-300 ring-1 ring-emerald-400/30 hover:bg-emerald-500/20">
+                      <ShieldCheck className="h-3.5 w-3.5" /> رفع محدودیت
+                    </button>
+                  ) : (
+                    <button onClick={() => moderate(u.id, u.name, 'ban')}
+                      className="flex items-center gap-1 rounded-full bg-red-500/10 px-3.5 py-2 text-xs font-bold text-red-300 ring-1 ring-red-400/30 hover:bg-red-500/20">
+                      <Ban className="h-3.5 w-3.5" /> محدود کن
+                    </button>
+                  )}
+                  {(u.modHistory?.length || 0) > 0 && (
+                    <button onClick={() => setHistoryOf(historyOf === u.id ? null : u.id)}
+                      className="flex items-center gap-1 rounded-full bg-muted/60 px-3.5 py-2 text-xs font-bold text-muted-foreground ring-1 ring-border/50 hover:bg-muted">
+                      <History className="h-3.5 w-3.5" /> تاریخچه
+                    </button>
+                  )}
                   <button onClick={() => deleteUser(u)} aria-label={`حذف کاربر ${u.name}`}
                     className="flex items-center gap-1 rounded-full bg-red-500/10 px-3.5 py-2 text-xs font-bold text-red-400 ring-1 ring-red-400/30 hover:bg-red-500/20">
                     <Trash2 className="h-3.5 w-3.5" /> حذف
                   </button>
+                  {historyOf === u.id && (u.modHistory?.length || 0) > 0 && (
+                    <div className="w-full rounded-xl bg-muted/40 p-3 ring-1 ring-border/50">
+                      <p className="text-xs font-bold mb-2">تاریخچه اخطار و محدودیت</p>
+                      <ul className="space-y-1.5">
+                        {u.modHistory!.map((ev, i) => (
+                          <li key={i} className="text-xs text-muted-foreground">
+                            {ev.kind === 'warn' ? '⚠️ اخطار' : ev.kind === 'ban' ? '🚫 محدودیت' : '✅ رفع محدودیت'}
+                            {ev.text ? ` — ${ev.text}` : ''}
+                            {ev.kind === 'ban' ? (ev.until ? ` (تا ${new Date(ev.until).toLocaleDateString('fa-IR')})` : ' (دائمی)') : ''}
+                            <span className="text-muted-foreground/60"> · {new Date(ev.at).toLocaleDateString('fa-IR')}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               ))}
-            {users.filter((u) => (userFilter === 'all' || u.vip) && (!userSearch.trim() || u.name.includes(userSearch.trim()))).length === 0 && (
+            {users.filter((u) => (userFilter === 'all' || (userFilter === 'vip' && u.vip) || (userFilter === 'banned' && u.banned) || (userFilter === 'warned' && (u.warnCount || 0) > 0)) && (!userSearch.trim() || u.name.includes(userSearch.trim()) || (u.displayName || '').includes(userSearch.trim()))).length === 0 && (
               <div className="glass rounded-3xl border border-border/60 p-12 text-center">
                 <Users className="h-10 w-10 mx-auto text-muted-foreground/40 mb-3" />
                 <p className="text-muted-foreground font-medium">کاربری یافت نشد</p>

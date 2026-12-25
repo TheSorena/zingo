@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { redis } from '../../../lib/redis';
 import { addComment, listComments, validateComment } from '../../../lib/comments';
-import { getUserById, userCookieName, verifySessionToken } from '../../../lib/users';
+import { banMessage, getUserById, userCookieName, verifySessionToken } from '../../../lib/users';
+import { containsProfanity, PROFANITY_ERROR } from '../../../lib/profanity';
 
 export const runtime = 'nodejs';
 
@@ -57,6 +58,9 @@ export async function POST(request: NextRequest) {
     if (validationError) {
       return NextResponse.json({ error: validationError }, { status: 400 });
     }
+    if (containsProfanity(body.text) || containsProfanity(body.name)) {
+      return NextResponse.json({ error: PROFANITY_ERROR }, { status: 400 });
+    }
 
     const ip = getClientIp(request);
     const rateKey = `rl:${ip}`;
@@ -78,6 +82,9 @@ export async function POST(request: NextRequest) {
       if (uid) {
         const u = await getUserById(uid);
         if (u) {
+          if (u.banned) {
+            return NextResponse.json({ error: banMessage(u) }, { status: 403 });
+          }
           name = u.name;
           userId = u.id;
           member = true;

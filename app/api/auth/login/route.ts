@@ -37,7 +37,7 @@ export async function POST(request: NextRequest) {
 
     const result = await authenticate(body.name, body.password);
     if ('error' in result) {
-      return NextResponse.json({ error: result.error }, { status: 401 });
+      return NextResponse.json({ error: result.error }, { status: result.error.includes('محدود شده') ? 403 : 401 });
     }
 
     const token = await createSessionToken(result.user.id);

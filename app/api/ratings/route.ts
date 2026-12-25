@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getRating, setRating } from '../../../lib/ratings';
-import { userCookieName, verifySessionToken } from '../../../lib/users';
+import { banMessage, getUserById, userCookieName, verifySessionToken } from '../../../lib/users';
 
 export const runtime = 'nodejs';
 
@@ -33,6 +33,10 @@ export async function POST(request: NextRequest) {
     const uid = await verifySessionToken(token).catch(() => null);
     if (!uid) {
       return NextResponse.json({ error: 'برای امتیاز دادن وارد شوید' }, { status: 401 });
+    }
+    const rater = await getUserById(uid);
+    if (rater?.banned) {
+      return NextResponse.json({ error: banMessage(rater) }, { status: 403 });
     }
     const body = await request.json().catch(() => null);
     const { type, id } = target(request, body);

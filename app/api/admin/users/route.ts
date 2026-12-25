@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { deleteAllUsers, deleteUser, getSignupsToday, getUserCount, listUsers, setUserVip } from '../../../../lib/users';
+import { banUser, deleteAllUsers, deleteUser, getSignupsToday, getUserCount, listUsers, setUserVip, unbanUser, warnUser } from '../../../../lib/users';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -34,6 +34,26 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json().catch(() => null);
     const id = body?.id;
+    const action = body?.action;
+    if (typeof id === 'string' && id && (action === 'warn' || action === 'ban' || action === 'unban')) {
+      let user = null;
+      if (action === 'warn') {
+        const text = typeof body?.text === 'string' ? body.text.trim() : '';
+        if (!text) return NextResponse.json({ error: 'متن اخطار لازم است' }, { status: 400 });
+        user = await warnUser(id, text);
+      } else if (action === 'ban') {
+        const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+        const days = body?.days === null || body?.days === 'permanent' ? null : Number(body?.days);
+        if (days !== null && (!Number.isFinite(days) || days < 1)) {
+          return NextResponse.json({ error: 'مدت محدودیت نامعتبر است' }, { status: 400 });
+        }
+        user = await banUser(id, days, reason);
+      } else {
+        user = await unbanUser(id);
+      }
+      if (!user) return NextResponse.json({ error: 'کاربر یافت نشد' }, { status: 404 });
+      return NextResponse.json({ user });
+    }
     const vip = body?.vip;
     if (typeof id !== 'string' || !id || typeof vip !== 'boolean') {
       return NextResponse.json({ error: 'شناسه و وضعیت لازم است' }, { status: 400 });
