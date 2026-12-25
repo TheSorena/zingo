@@ -4,8 +4,8 @@ const nextConfig = {
   images: { unoptimized: true },
   async redirects() {
     const dl = 'https://zingo-official.vercel.app/';
-    return ['/favorites', '/help', '/movie', '/privacy', '/search', '/settings', '/share', '/series', '/serie/:id']
-      .map((source) => ({ source, destination: dl, permanent: false }));
+    return [{ source: '/', destination: dl, permanent: false }, ...['/favorites', '/help', '/movie', '/privacy', '/search', '/settings', '/share', '/series', '/serie/:id']
+      .map((source) => ({ source, destination: dl, permanent: false }))];
   },
   async headers() {
     return [{
