@@ -42,6 +42,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'رمز عبور اشتباه است' }, { status: 401 });
     }
 
+    if (redis) { try { await redis.del(`rl:login:${ip}`); } catch {} }
     const token = await createAdminToken();
     const isLocal =
       request.headers.get('host')?.includes('localhost') ||

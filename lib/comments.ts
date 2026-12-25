@@ -104,6 +104,7 @@ export async function deleteComment(id: string): Promise<boolean> {
   await Promise.all([
     redis.zrem(listKey(data.type, data.targetId), id),
     redis.zrem(allKey, id),
+    data.userId ? redis.zrem(userCommentsKey(data.userId), id) : Promise.resolve(),
     redis.del(dataKey(id)),
   ]);
   return true;

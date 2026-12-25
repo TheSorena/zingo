@@ -3,10 +3,17 @@ import { clearNotice, getNotice, setNotice } from '../../../../lib/users';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+import { verifyAdminToken, adminCookieName } from '../../../../lib/admin';
+async function requireAdmin(request: NextRequest) {
+  return verifyAdminToken(request.cookies.get(adminCookieName)?.value);
+}
+const unauthorized = () => NextResponse.json({ error: 'دسترسی غیرمجاز' }, { status: 401 });
+
 
 // NOTE: protected by middleware (admin cookie) for all non-OPTIONS methods.
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  if (!(await requireAdmin(request))) return unauthorized();
   try {
     const notice = await getNotice();
     return NextResponse.json({ notice });
@@ -17,6 +24,7 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  if (!(await requireAdmin(request))) return unauthorized();
   try {
     const body = await request.json().catch(() => null);
     const text = body?.text;
@@ -35,7 +43,8 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function DELETE() {
+export async function DELETE(request: NextRequest) {
+  if (!(await requireAdmin(request))) return unauthorized();
   try {
     await clearNotice();
     return NextResponse.json({ ok: true });

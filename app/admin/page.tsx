@@ -24,6 +24,7 @@ interface CommentItem {
 interface AdminUser {
   id: string;
   name: string;
+  displayName?: string;
   color: number;
   createdAt: number;
   vip: boolean;
@@ -46,7 +47,7 @@ export default function AdminPage() {
   const [passcode, setPasscode] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
   const [comments, setComments] = useState<CommentItem[]>([]);
-  const [filter, setFilter] = useState<'all' | 'movie' | 'serie' | 'spoiler'>('all');
+  const [filter, setFilter] = useState<'all' | 'movie' | 'serie' | 'spoiler' | 'unreplied'>('all');
   const [loadingComments, setLoadingComments] = useState(false);
   const [replyingTo, setReplyingTo] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
@@ -61,6 +62,11 @@ export default function AdminPage() {
   const [noticeText, setNoticeText] = useState('');
   const [noticeDays, setNoticeDays] = useState(7);
   const [noticeBusy, setNoticeBusy] = useState(false);
+  const [noticeUntil, setNoticeUntil] = useState<number | null>(null);
+  const [commentSearch, setCommentSearch] = useState('');
+  const [commentTotal, setCommentTotal] = useState(0);
+  const [userFilter, setUserFilter] = useState<'all' | 'vip'>('all');
+  const [stats, setStats] = useState<{ users: number; vip: number; comments: number } | null>(null);
 
   const loadComments = useCallback(async () => {
     setLoadingComments(true);
@@ -76,6 +82,7 @@ export default function AdminPage() {
       }
       const data = await res.json();
       setComments(data.comments || []);
+      setCommentTotal(typeof data.total === 'number' ? data.total : (data.comments || []).length);
       setAuthed(true);
     } catch {
       setComments([]);
@@ -84,9 +91,20 @@ export default function AdminPage() {
     }
   }, []);
 
-  useEffect(() => {
-    loadComments();
-  }, [loadComments]);
+  useEffect(() => { loadComments(); }, [loadComments]);
+
+  const loadMeta = useCallback(async () => {
+    try {
+      const [sr, nr] = await Promise.all([fetch('/api/admin/stats'), fetch('/api/admin/notice')]);
+      if (sr.ok) setStats(await sr.json());
+      if (nr.ok) {
+        const d = await nr.json();
+        setNotice(d?.notice?.text || null);
+        setNoticeUntil(d?.notice?.until || null);
+      }
+    } catch {}
+  }, []);
+  useEffect(() => { if (authed) loadMeta(); }, [authed, loadMeta]);
 
   const loadUsers = useCallback(async () => {
     setLoadingUsers(true);
@@ -130,14 +148,40 @@ export default function AdminPage() {
     }
   };
 
+  const deleteUser = async (u: AdminUser) => {
+    if (!confirm(`کاربر «${u.name}» و علاقه‌مندی‌هایش حذف شود؟ این کار برگشت‌پذیر نیست.`)) return;
+    try {
+      const res = await fetch(`/api/admin/users?id=${encodeURIComponent(u.id)}`, { method: 'DELETE' });
+      if (!res.ok) { toast.error('خطا در حذف کاربر'); return; }
+      setUsers((prev) => prev.filter((x) => x.id !== u.id));
+      setUserTotal((t) => Math.max(0, t - 1));
+      toast.success(`کاربر ${u.name} حذف شد`);
+      loadMeta();
+    } catch { toast.error('خطا در ارتباط با سرور'); }
+  };
+
+  const deleteAllUsers = async () => {
+    if (!confirm('همه کاربران و علاقه‌مندی‌هایشان حذف شوند؟ این کار برگشت‌پذیر نیست.')) return;
+    const typed = prompt('برای تأیید نهایی، کلمه «حذف» را بنویس:');
+    if (typed?.trim() !== 'حذف') { toast.error('حذف همه کاربران لغو شد'); return; }
+    try {
+      const res = await fetch('/api/admin/users?all=1&confirm=DELETE_ALL_USERS', { method: 'DELETE' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) { toast.error(data?.error || 'خطا در حذف کاربران'); return; }
+      setUsers([]); setUserTotal(0);
+      toast.success(`${data.deleted ?? 0} کاربر حذف شد`);
+      loadMeta();
+    } catch { toast.error('خطا در ارتباط با سرور'); }
+  };
+
   useEffect(() => {
     if (view === 'users' && authed) {
       loadUsers();
       fetch('/api/admin/notice')
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
-          if (d?.notice?.text) setNotice(d.notice.text);
-          else setNotice(null);
+          setNotice(d?.notice?.text || null);
+          setNoticeUntil(d?.notice?.until || null);
         })
         .catch(() => {});
     }
@@ -158,6 +202,7 @@ export default function AdminPage() {
         return;
       }
       setNotice(data.notice.text);
+      setNoticeUntil(data.notice.until || null);
       setNoticeText('');
       toast.success('اطلاعیه منتشر شد');
     } catch {
@@ -171,6 +216,7 @@ export default function AdminPage() {
     try {
       await fetch('/api/admin/notice', { method: 'DELETE' });
       setNotice(null);
+      setNoticeUntil(null);
       toast.success('اطلاعیه حذف شد');
     } catch {
       toast.error('خطا در حذف');
@@ -250,9 +296,12 @@ export default function AdminPage() {
   };
 
   const filtered = comments.filter((c) => {
-    if (filter === 'movie') return c.type === 'movie';
-    if (filter === 'serie') return c.type === 'serie';
-    if (filter === 'spoiler') return c.hasSpoiler;
+    if (filter === 'movie' && c.type !== 'movie') return false;
+    if (filter === 'serie' && c.type !== 'serie') return false;
+    if (filter === 'spoiler' && !c.hasSpoiler) return false;
+    if (filter === 'unreplied' && c.reply) return false;
+    const q = commentSearch.trim();
+    if (q && !c.name.includes(q) && !c.text.includes(q)) return false;
     return true;
   });
 
@@ -359,10 +408,10 @@ export default function AdminPage() {
         {/* Stats */}
         <div className="grid grid-cols-2 md:grid-cols-3 gap-3 mb-8">
           {[
-            { label: 'کل کاربران', value: userTotal, icon: Users, color: 'from-violet-500 to-purple-600' },
+            { label: 'کل کاربران', value: stats?.users ?? userTotal, icon: Users, color: 'from-violet-500 to-purple-600' },
             { label: 'ثبت‌نام امروز', value: signupsToday, icon: UserPlus, color: 'from-cyan-500 to-blue-600' },
-            { label: 'اعضای ویژه', value: users.filter((u) => u.vip).length, icon: Crown, color: 'from-amber-400 to-yellow-600' },
-            { label: 'کل کامنت‌ها', value: comments.length, icon: MessageSquare, color: 'from-amber-500 to-rose-500' },
+            { label: 'اعضای ویژه', value: stats?.vip ?? users.filter((u) => u.vip).length, icon: Crown, color: 'from-amber-400 to-yellow-600' },
+            { label: 'کل کامنت‌ها', value: stats?.comments ?? commentTotal, icon: MessageSquare, color: 'from-amber-500 to-rose-500' },
             { label: 'کامنت فیلم‌ها', value: comments.filter((c) => c.type === 'movie').length, icon: Film, color: 'from-sky-500 to-indigo-500' },
             { label: 'کامنت سریال‌ها', value: comments.filter((c) => c.type === 'serie').length, icon: MonitorPlay, color: 'from-emerald-500 to-teal-500' },
             { label: 'حاوی اسپویل', value: comments.filter((c) => c.hasSpoiler).length, icon: AlertTriangle, color: 'from-orange-500 to-red-500' },
@@ -388,6 +437,7 @@ export default function AdminPage() {
             { value: 'movie', label: 'فیلم‌ها' },
             { value: 'serie', label: 'سریال‌ها' },
             { value: 'spoiler', label: 'اسپویل‌ها' },
+            { value: 'unreplied', label: 'بی‌پاسخ' },
           ] as const).map((tab) => (
             <button
               key={tab.value}
@@ -401,6 +451,12 @@ export default function AdminPage() {
               {tab.label}
             </button>
           ))}
+          <div className="relative flex-1 min-w-44">
+            <Search className="absolute right-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <input value={commentSearch} onChange={(e) => setCommentSearch(e.target.value)}
+              placeholder="جست‌وجو در کامنت‌ها..."
+              className="w-full rounded-full bg-muted/50 py-2 pr-10 pl-4 text-sm ring-1 ring-border/60 focus:outline-none focus:ring-2 focus:ring-primary/40" />
+          </div>
           <button
             onClick={loadComments}
             className="mr-auto flex items-center gap-1.5 rounded-full bg-muted/50 px-4 py-2 text-sm text-muted-foreground ring-1 ring-border/50 transition-all hover:bg-muted hover:text-foreground"
@@ -532,13 +588,20 @@ export default function AdminPage() {
           </p>
           {notice && (
             <div className="flex items-start justify-between gap-2 rounded-xl bg-primary/5 px-3 py-2 ring-1 ring-primary/20 mb-3">
-              <p className="text-xs leading-relaxed">{notice}</p>
+              <p className="text-xs leading-relaxed">{notice}
+                {noticeUntil && <span className="block mt-1 text-muted-foreground">تا {new Date(noticeUntil).toLocaleDateString('fa-IR')} فعال است</span>}
+              </p>
               <button
                 onClick={deleteNotice}
                 className="shrink-0 rounded-full bg-red-500/10 px-3 py-1 text-[11px] font-bold text-red-400 ring-1 ring-red-400/30 hover:bg-red-500/20"
               >
                 حذف
               </button>
+            </div>
+          )}
+          {noticeText.trim() && (
+            <div className="mb-3 rounded-xl bg-amber-500/10 px-3 py-2 ring-1 ring-amber-400/30 text-xs">
+              <span className="font-bold text-amber-300">پیش‌نمایش در اپ: </span>{noticeText.trim()}
             </div>
           )}
           <div className="flex flex-col sm:flex-row gap-2">
@@ -579,6 +642,12 @@ export default function AdminPage() {
               className="w-full rounded-full bg-muted/50 py-2 pr-10 pl-4 text-sm ring-1 ring-border/60 focus:outline-none focus:ring-2 focus:ring-primary/40 transition-all"
             />
           </div>
+          <div className="flex gap-1 rounded-full bg-muted/60 p-1 text-xs font-bold">
+            {([['all','همه'],['vip','ویژه‌ها']] as const).map(([v,l]) => (
+              <button key={v} onClick={() => setUserFilter(v)}
+                className={`rounded-full px-3 py-1.5 ${userFilter===v ? 'bg-gradient-to-l from-amber-500 to-rose-500 text-white' : 'text-muted-foreground'}`}>{l}</button>
+            ))}
+          </div>
           <button
             onClick={loadUsers}
             className="flex items-center gap-1.5 rounded-full bg-muted/50 px-4 py-2 text-sm text-muted-foreground ring-1 ring-border/50 transition-all hover:bg-muted hover:text-foreground"
@@ -599,7 +668,7 @@ export default function AdminPage() {
         ) : (
           <div className="space-y-3">
             {users
-              .filter((u) => !userSearch.trim() || u.name.includes(userSearch.trim()))
+              .filter((u) => (userFilter === 'all' || u.vip) && (!userSearch.trim() || u.name.includes(userSearch.trim())))
               .map((u) => (
                 <div key={u.id} className="glass rounded-2xl border border-border/60 p-4 flex flex-wrap items-center gap-3 transition-colors hover:border-primary/25">
                   <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-purple-700 text-white text-sm font-extrabold shadow-lg">
@@ -607,7 +676,8 @@ export default function AdminPage() {
                   </span>
                   <div className="flex-1 min-w-32">
                     <p className="flex items-center gap-1.5 text-sm font-bold">
-                      <span className="truncate">{u.name}</span>
+                      <span className="truncate">{u.displayName || u.name}</span>
+                      <span className="text-[11px] text-muted-foreground" dir="ltr">@{u.name}</span>
                       {u.vip && (
                         <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-bold text-amber-300 ring-1 ring-amber-400/40">
                           <Crown className="h-3 w-3" />
@@ -630,9 +700,13 @@ export default function AdminPage() {
                     <Crown className="h-3.5 w-3.5" />
                     {u.vip ? 'حذف ویژه' : 'عضو ویژه کن'}
                   </button>
+                  <button onClick={() => deleteUser(u)} aria-label={`حذف کاربر ${u.name}`}
+                    className="flex items-center gap-1 rounded-full bg-red-500/10 px-3.5 py-2 text-xs font-bold text-red-400 ring-1 ring-red-400/30 hover:bg-red-500/20">
+                    <Trash2 className="h-3.5 w-3.5" /> حذف
+                  </button>
                 </div>
               ))}
-            {users.filter((u) => !userSearch.trim() || u.name.includes(userSearch.trim())).length === 0 && (
+            {users.filter((u) => (userFilter === 'all' || u.vip) && (!userSearch.trim() || u.name.includes(userSearch.trim()))).length === 0 && (
               <div className="glass rounded-3xl border border-border/60 p-12 text-center">
                 <Users className="h-10 w-10 mx-auto text-muted-foreground/40 mb-3" />
                 <p className="text-muted-foreground font-medium">کاربری یافت نشد</p>
@@ -640,6 +714,16 @@ export default function AdminPage() {
             )}
           </div>
         )}
+        <div className="mt-8 rounded-2xl border border-red-500/30 bg-red-500/5 p-4 flex flex-wrap items-center gap-3">
+          <div className="flex-1 min-w-52">
+            <p className="text-sm font-bold text-red-300">منطقه خطر</p>
+            <p className="text-xs text-muted-foreground">حذف همه کاربران و علاقه‌مندی‌هایشان؛ برای شروع دوباره سیستم حساب‌ها. برگشت‌پذیر نیست.</p>
+          </div>
+          <button onClick={deleteAllUsers}
+            className="flex items-center gap-1.5 rounded-full bg-red-500/15 px-4 py-2 text-xs font-bold text-red-300 ring-1 ring-red-400/40 hover:bg-red-500/25">
+            <Trash2 className="h-3.5 w-3.5" /> حذف همه کاربران
+          </button>
+        </div>
         </>
         )}
       </div>

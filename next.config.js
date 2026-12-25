@@ -1,28 +1,22 @@
-const withPWA = require('next-pwa')({
-  dest: 'public',
-  register: true,
-  skipWaiting: true,
-  disable: process.env.NODE_ENV === 'development'
-})
-
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  eslint: {
-    ignoreDuringBuilds: true,
-  },
-  images: {
-    unoptimized: true,
-    domains: ['hostinnegar.com', 'server-hi-speed-iran.info']
-  },
+  eslint: { ignoreDuringBuilds: true },
+  images: { unoptimized: true },
   async redirects() {
-    return [
-      {
-        source: '/series',
-        destination: '/',
-        permanent: false,
-      },
-    ];
+    const dl = 'https://zingo-official.vercel.app/';
+    return ['/favorites', '/help', '/movie', '/privacy', '/search', '/settings', '/share', '/series', '/serie/:id']
+      .map((source) => ({ source, destination: dl, permanent: false }));
+  },
+  async headers() {
+    return [{
+      source: '/admin/:path*',
+      headers: [
+        { key: 'X-Frame-Options', value: 'DENY' },
+        { key: 'X-Content-Type-Options', value: 'nosniff' },
+        { key: 'Referrer-Policy', value: 'no-referrer' },
+        { key: 'Cache-Control', value: 'no-store' },
+      ],
+    }];
   },
 };
-
-module.exports = withPWA(nextConfig);
+module.exports = nextConfig;

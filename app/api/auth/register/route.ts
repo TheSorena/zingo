@@ -4,6 +4,7 @@ import {
   createSessionToken,
   sessionCookie,
   userCookieName,
+  validateDisplayName,
   validateName,
   validatePassword,
 } from '../../../../lib/users';
@@ -36,10 +37,12 @@ export async function POST(request: NextRequest) {
     const body = await request.json().catch(() => null);
     const nameErr = validateName(body?.name);
     if (nameErr) return NextResponse.json({ error: nameErr }, { status: 400 });
-    const passErr = validatePassword(body?.password);
+    const dnErr = validateDisplayName(body?.displayName);
+    if (dnErr) return NextResponse.json({ error: dnErr }, { status: 400 });
+    const passErr = validatePassword(body?.password, body?.name);
     if (passErr) return NextResponse.json({ error: passErr }, { status: 400 });
 
-    const created = await createUser(body.name, body.password);
+    const created = await createUser(body.name, body.password, body?.displayName);
     if ('error' in created) {
       const status = created.error.includes('گرفته شده') ? 409 : 503;
       return NextResponse.json({ error: created.error }, { status });

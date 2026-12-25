@@ -11,37 +11,30 @@ const CORS_HEADERS: Record<string, string> = {
 
 export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname
+  if (!path.startsWith('/api/')) return NextResponse.next()
 
-  if (path.startsWith('/api/')) {
-    // Protect admin API routes BEFORE the generic CORS passthrough
-    const isAdminApi =
-      path.startsWith('/api/admin') && !path.startsWith('/api/admin/login')
-
-    if (isAdminApi && request.method !== 'OPTIONS') {
+  const isAdminApi = path.startsWith('/api/admin')
+  if (isAdminApi) {
+    // Admin API: same-origin only — never emit wildcard CORS, and require
+    // the admin cookie for everything except the login endpoint itself.
+    if (!path.startsWith('/api/admin/login')) {
       const token = request.cookies.get(adminCookieName)?.value
-      const isValid = await verifyAdminToken(token)
-      if (!isValid) {
+      if (!(await verifyAdminToken(token))) {
         return NextResponse.json({ error: 'دسترسی غیرمجاز' }, { status: 401 })
       }
     }
-
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 200, headers: CORS_HEADERS })
-    }
-
-    const response = NextResponse.next()
-    for (const [key, value] of Object.entries(CORS_HEADERS)) {
-      response.headers.set(key, value)
-    }
-    return response
+    const res = NextResponse.next()
+    res.headers.set('Cache-Control', 'no-store')
+    res.headers.set('X-Content-Type-Options', 'nosniff')
+    return res
   }
 
-  return NextResponse.next()
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 200, headers: CORS_HEADERS })
+  }
+  const response = NextResponse.next()
+  for (const [key, value] of Object.entries(CORS_HEADERS)) response.headers.set(key, value)
+  return response
 }
 
-export const config = {
-  matcher: [
-    '/((?!_next/static|_next/image|favicon.ico).*)',
-    '/api/:path*'
-  ],
-}
+export const config = { matcher: ['/api/:path*'] }

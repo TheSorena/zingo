@@ -3,6 +3,7 @@ import { redis } from './redis';
 export interface PublicUser {
   id: string;
   name: string;
+  displayName: string;
   color: number;
   createdAt: number;
   vip: boolean;
@@ -18,6 +19,7 @@ function toPublic(stored: Record<string, string>): PublicUser {
   return {
     id: stored.id,
     name: stored.name,
+    displayName: stored.displayName || stored.name,
     color: Number(stored.color) || 0,
     createdAt: Number(stored.createdAt) || Date.now(),
     vip: stored.vip === 'true' || stored.vip === '1',
@@ -55,16 +57,29 @@ export function normalizeName(name: string): string {
 }
 
 export function validateName(name: unknown): string | null {
-  if (typeof name !== 'string') return 'نام کاربری لازم است';
-  const t = name.trim().replace(/\s+/g, ' ');
-  if (t.length < 2 || t.length > 24) return 'نام کاربری باید بین ۲ تا ۲۴ حرف باشد';
-  if (/[<>&"']/.test(t)) return 'نام کاربری کاراکتر غیرمجاز دارد';
+  if (typeof name !== 'string' || !name.trim()) return 'نام کاربری لازم است';
+  const t = name.trim();
+  if (!/^[A-Za-z0-9_]{3,24}$/.test(t)) {
+    return 'نام کاربری فقط باید انگلیسی باشد: حروف، عدد و زیرخط (_)، بدون فاصله و فارسی، بین ۳ تا ۲۴ کاراکتر';
+  }
   return null;
 }
 
-export function validatePassword(pw: unknown): string | null {
-  if (typeof pw !== 'string' || pw.length < 6 || pw.length > 72) {
-    return 'رمز عبور باید بین ۶ تا ۷۲ حرف باشد';
+export function validateDisplayName(name: unknown): string | null {
+  if (name === undefined || name === null || name === '') return null;
+  if (typeof name !== 'string') return 'نام نمایشی نامعتبر است';
+  const t = name.trim().replace(/\s+/g, ' ');
+  if (t.length < 2 || t.length > 40) return 'نام نمایشی باید بین ۲ تا ۴۰ حرف باشد';
+  if (/[<>&"']/.test(t)) return 'نام نمایشی کاراکتر غیرمجاز دارد';
+  return null;
+}
+
+export function validatePassword(pw: unknown, username?: unknown): string | null {
+  if (typeof pw !== 'string' || pw.length < 8 || pw.length > 72) {
+    return 'رمز عبور باید حداقل ۸ کاراکتر باشد؛ ترکیب حروف و عدد امن‌تر است';
+  }
+  if (typeof username === 'string' && pw.toLowerCase() === username.trim().toLowerCase()) {
+    return 'رمز عبور نباید همان نام کاربری باشد';
   }
   return null;
 }
@@ -75,21 +90,22 @@ export async function hashPassword(pw: string): Promise<string> {
     'deriveBits',
   ]);
   const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: salt as BufferSource, iterations: 100000, hash: 'SHA-256' },
+    { name: 'PBKDF2', salt: salt as BufferSource, iterations: 210000, hash: 'SHA-256' },
     key,
     256
   );
-  return `${hex(salt.buffer as ArrayBuffer)}.${hex(bits)}`;
+  return `${hex(salt.buffer as ArrayBuffer)}.${hex(bits)}.210000`;
 }
 
 export async function verifyPassword(pw: string, stored: string): Promise<boolean> {
-  const [saltHex, hashHex] = stored.split('.');
+  const [saltHex, hashHex, iterRaw] = stored.split('.');
   if (!saltHex || !hashHex) return false;
+  const iterations = Math.min(600000, Math.max(100000, parseInt(iterRaw || '100000', 10) || 100000));
   const key = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, [
     'deriveBits',
   ]);
   const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: unhex(saltHex) as BufferSource, iterations: 100000, hash: 'SHA-256' },
+    { name: 'PBKDF2', salt: unhex(saltHex) as BufferSource, iterations, hash: 'SHA-256' },
     key,
     256
   );
@@ -120,7 +136,8 @@ function colorFor(name: string): number {
 
 export async function createUser(
   name: string,
-  password: string
+  password: string,
+  displayName?: string
 ): Promise<{ user: PublicUser } | { error: string }> {
   if (!redis) return { error: 'سرویس حساب در دسترس نیست' };
   const clean = name.trim().replace(/\s+/g, ' ');
@@ -130,6 +147,7 @@ export async function createUser(
   const user: StoredUser = {
     id,
     name: clean,
+    displayName: (displayName || '').trim().replace(/\s+/g, ' ') || clean,
     color: colorFor(norm),
     createdAt: Date.now(),
     vip: false,
@@ -159,12 +177,13 @@ export async function authenticate(
   password: string
 ): Promise<{ user: PublicUser } | { error: string }> {
   if (!redis) return { error: 'سرویس حساب در دسترس نیست' };
+  const generic = { error: 'نام کاربری یا رمز عبور اشتباه است' };
   const id = await redis.get<string>(nameKey(normalizeName(name)));
-  if (!id) return { error: 'کاربری با این نام پیدا نشد' };
+  if (!id) { await hashPassword(password).catch(() => null); return generic; }
   const stored = await redis.hgetall<Record<string, string>>(userKey(typeof id === 'string' ? id : String(id)));
-  if (!stored || !stored['id']) return { error: 'کاربری با این نام پیدا نشد' };
+  if (!stored || !stored['id']) return generic;
   const ok = await verifyPassword(password, stored.pass);
-  if (!ok) return { error: 'رمز عبور اشتباه است' };
+  if (!ok) return generic;
   return { user: toPublic(stored) };
 }
 
@@ -191,6 +210,40 @@ export async function setUserVip(id: string, vip: boolean): Promise<PublicUser |
   await redis.hset(userKey(id), { vip: vip ? 'true' : 'false' });
   return getUserById(id);
 }
+export async function setDisplayName(id: string, displayName: string): Promise<PublicUser | null> {
+  if (!redis) return null;
+  const clean = displayName.trim().replace(/\s+/g, ' ');
+  const stored = await redis.hgetall<Record<string, string>>(userKey(id));
+  if (!stored || !stored.id) return null;
+  await redis.hset(userKey(id), { displayName: clean });
+  return getUserById(id);
+}
+
+export async function deleteAllUsers(): Promise<number> {
+  if (!redis) return 0;
+  const users = await listUsers(100000);
+  let deleted = 0;
+  for (const u of users) { if (await deleteUser(u.id)) deleted++; }
+  try { await redis.del(userCountKey); } catch {}
+  try { await redis.del(allUsersKey); } catch {}
+  return deleted;
+}
+
+export async function deleteUser(id: string): Promise<boolean> {
+  if (!redis || !id) return false;
+  const stored = await redis.hgetall<Record<string, string>>(userKey(id));
+  if (!stored || !stored.id) return false;
+  const norm = stored.name ? normalizeName(stored.name) : '';
+  await Promise.all([
+    redis.del(userKey(id)),
+    redis.del(favKey(id)),
+    redis.srem(allUsersKey, id),
+    norm ? redis.del(nameKey(norm)) : Promise.resolve(),
+  ]);
+  try { await redis.decr(userCountKey); } catch {}
+  return true;
+}
+
 export async function getUserCount(): Promise<number> {
   if (!redis) return 0;
   try {

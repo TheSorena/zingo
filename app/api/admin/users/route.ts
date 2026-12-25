@@ -1,12 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSignupsToday, getUserCount, listUsers, setUserVip } from '../../../../lib/users';
+import { deleteAllUsers, deleteUser, getSignupsToday, getUserCount, listUsers, setUserVip } from '../../../../lib/users';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+import { verifyAdminToken, adminCookieName } from '../../../../lib/admin';
+async function requireAdmin(request: NextRequest) {
+  return verifyAdminToken(request.cookies.get(adminCookieName)?.value);
+}
+const unauthorized = () => NextResponse.json({ error: 'دسترسی غیرمجاز' }, { status: 401 });
+
 
 // NOTE: protected by middleware (admin cookie) for all non-OPTIONS methods.
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  if (!(await requireAdmin(request))) return unauthorized();
   try {
     const [users, counted, signupsToday] = await Promise.all([
       listUsers(200),
@@ -23,6 +30,7 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  if (!(await requireAdmin(request))) return unauthorized();
   try {
     const body = await request.json().catch(() => null);
     const id = body?.id;
@@ -38,5 +46,27 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('admin set-vip error:', error);
     return NextResponse.json({ error: 'خطا در به‌روزرسانی' }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  if (!(await requireAdmin(request))) return unauthorized();
+  try {
+    const params = new URL(request.url).searchParams;
+    if (params.get('all') === '1') {
+      if (params.get('confirm') !== 'DELETE_ALL_USERS') {
+        return NextResponse.json({ error: 'تأیید حذف همه کاربران لازم است' }, { status: 400 });
+      }
+      const deleted = await deleteAllUsers();
+      return NextResponse.json({ ok: true, deleted });
+    }
+    const id = params.get('id');
+    if (!id) return NextResponse.json({ error: 'شناسه کاربر لازم است' }, { status: 400 });
+    const ok = await deleteUser(id);
+    if (!ok) return NextResponse.json({ error: 'کاربر یافت نشد' }, { status: 404 });
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    console.error('admin delete-user error:', error);
+    return NextResponse.json({ error: 'خطا در حذف کاربر' }, { status: 500 });
   }
 }
