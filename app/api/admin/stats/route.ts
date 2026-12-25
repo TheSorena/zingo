@@ -3,6 +3,7 @@ import { getUserCount, listUsers } from '../../../../lib/users';
 import { countComments } from '../../../../lib/comments';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 // NOTE: protected by middleware (admin cookie) for all non-OPTIONS methods.
 

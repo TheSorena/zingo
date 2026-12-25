@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { clearNotice, getNotice, setNotice } from '../../../../lib/users';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 // NOTE: protected by middleware (admin cookie) for all non-OPTIONS methods.
 
