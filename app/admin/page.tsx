@@ -34,7 +34,7 @@ interface AdminUser {
   banReason?: string;
   warnCount?: number;
   lastWarning?: { text: string; at: number } | null;
-  modHistory?: { kind: 'warn' | 'ban' | 'unban'; text: string; at: number; until?: number | null }[];
+  modHistory?: { kind: 'warn' | 'ban' | 'unban' | 'reset'; text: string; at: number; until?: number | null }[];
 }
 
 function timeAgo(ts: number): string {
@@ -207,6 +207,27 @@ export default function AdminPage() {
       if (!res.ok || !data?.user) { toast.error(data?.error || 'خطا در انجام عملیات'); return; }
       setUsers((prev) => prev.map((x) => (x.id === id ? data.user : x)));
       toast.success(action === 'warn' ? `به ${name} اخطار داده شد` : action === 'ban' ? `${name} محدود شد` : `محدودیت ${name} رفع شد`);
+    } catch { toast.error('خطا در ارتباط با سرور'); }
+  };
+
+  const resetPassword = async (u: AdminUser) => {
+    const custom = prompt(
+      `رمز موقت تازه برای «${u.name}» (حداقل ۸ کاراکتر)؛ خالی بگذار تا سیستم خودش تولید کند.\nرمز فعلی کاربر قابل مشاهده نیست چون هش‌شده ذخیره شده است.`,
+      ''
+    );
+    if (custom === null) return;
+    if (custom.trim() && custom.trim().length < 8) { toast.error('رمز موقت باید حداقل ۸ کاراکتر باشد'); return; }
+    if (!confirm(`رمز «${u.name}» ریست شود؟ سشن‌های قبلی کاربر باطل می‌شوند.`)) return;
+    try {
+      const res = await fetch('/api/admin/users', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: u.id, action: 'reset-password', tempPassword: custom.trim() || undefined }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.tempPassword) { toast.error(data?.error || 'خطا در ریست رمز'); return; }
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? data.user : x)));
+      prompt(`رمز موقت «${u.name}» فقط همین یک بار نشان داده می‌شود؛ کپی کن و برای کاربر بفرست:`, data.tempPassword);
+      toast.success(`رمز ${u.name} ریست شد و سشن‌های قبلی‌اش باطل شدند`);
     } catch { toast.error('خطا در ارتباط با سرور'); }
   };
 
@@ -785,6 +806,10 @@ export default function AdminPage() {
                       <History className="h-3.5 w-3.5" /> تاریخچه
                     </button>
                   )}
+                  <button onClick={() => resetPassword(u)}
+                    className="flex items-center gap-1 rounded-full bg-violet-500/10 px-3.5 py-2 text-xs font-bold text-violet-300 ring-1 ring-violet-400/30 hover:bg-violet-500/20">
+                    <Lock className="h-3.5 w-3.5" /> ریست رمز
+                  </button>
                   <button onClick={() => deleteUser(u)} aria-label={`حذف کاربر ${u.name}`}
                     className="flex items-center gap-1 rounded-full bg-red-500/10 px-3.5 py-2 text-xs font-bold text-red-400 ring-1 ring-red-400/30 hover:bg-red-500/20">
                     <Trash2 className="h-3.5 w-3.5" /> حذف
@@ -795,7 +820,7 @@ export default function AdminPage() {
                       <ul className="space-y-1.5">
                         {u.modHistory!.map((ev, i) => (
                           <li key={i} className="text-xs text-muted-foreground">
-                            {ev.kind === 'warn' ? '⚠️ اخطار' : ev.kind === 'ban' ? '🚫 محدودیت' : '✅ رفع محدودیت'}
+                            {ev.kind === 'warn' ? '⚠️ اخطار' : ev.kind === 'ban' ? '🚫 محدودیت' : ev.kind === 'reset' ? '🔑 ریست رمز' : '✅ رفع محدودیت'}
                             {ev.text ? ` — ${ev.text}` : ''}
                             {ev.kind === 'ban' ? (ev.until ? ` (تا ${new Date(ev.until).toLocaleDateString('fa-IR')})` : ' (دائمی)') : ''}
                             <span className="text-muted-foreground/60"> · {new Date(ev.at).toLocaleDateString('fa-IR')}</span>

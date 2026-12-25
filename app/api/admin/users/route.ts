@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { banUser, deleteAllUsers, deleteUser, getSignupsToday, getUserCount, listUsers, setUserVip, unbanUser, warnUser } from '../../../../lib/users';
+import { banUser, deleteAllUsers, deleteUser, getSignupsToday, getUserCount, listUsers, resetUserPassword, setUserVip, unbanUser, warnUser } from '../../../../lib/users';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -35,7 +35,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json().catch(() => null);
     const id = body?.id;
     const action = body?.action;
-    if (typeof id === 'string' && id && (action === 'warn' || action === 'ban' || action === 'unban')) {
+    if (typeof id === 'string' && id && (action === 'warn' || action === 'ban' || action === 'unban' || action === 'reset-password')) {
       let user = null;
       if (action === 'warn') {
         const text = typeof body?.text === 'string' ? body.text.trim() : '';
@@ -48,6 +48,15 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: 'مدت محدودیت نامعتبر است' }, { status: 400 });
         }
         user = await banUser(id, days, reason);
+      } else if (action === 'reset-password') {
+        const temp = typeof body?.tempPassword === 'string' ? body.tempPassword : undefined;
+        const result = await resetUserPassword(id, temp);
+        if ('error' in result) {
+          const status = result.error.includes('یافت نشد') ? 404 : 400;
+          return NextResponse.json({ error: result.error }, { status });
+        }
+        // رمز موقت فقط همین یک بار به ادمین برگردانده می‌شود؛ جایی ذخیره نمی‌شود
+        return NextResponse.json({ user: result.user, tempPassword: result.tempPassword });
       } else {
         user = await unbanUser(id);
       }

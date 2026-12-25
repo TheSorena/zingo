@@ -1,7 +1,7 @@
 import { redis } from './redis';
 
 export interface ModEvent {
-  kind: 'warn' | 'ban' | 'unban';
+  kind: 'warn' | 'ban' | 'unban' | 'reset';
   text: string;
   at: number;
   until?: number | null; // null = دائمی
@@ -97,6 +97,32 @@ export async function banUser(id: string, days: number | null, reason: string): 
   await redis.hset(userKey(id), { banUntil: until, banReason: cleanReason, banAt: Date.now() });
   await pushModEvent(id, { kind: 'ban', text: cleanReason, at: Date.now(), until: until === -1 ? null : until });
   return getUserById(id);
+}
+
+function generateTempPassword(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return Array.from(bytes).map((b) => chars[b % chars.length]).join('');
+}
+
+/** ریست رمز توسط ادمین: رمز موقت فقط همین یک بار برگردانده می‌شود و سشن‌های قبلی باطل می‌شوند. */
+export async function resetUserPassword(
+  id: string,
+  tempPassword?: string
+): Promise<{ user: PublicUser; tempPassword: string } | { error: string }> {
+  if (!redis) return { error: 'سرویس حساب در دسترس نیست' };
+  const stored = await redis.hgetall<Record<string, string>>(userKey(id));
+  if (!stored || !stored.id) return { error: 'کاربر یافت نشد' };
+  const temp = (tempPassword || '').trim() || generateTempPassword();
+  const passErr = validatePassword(temp, stored.name);
+  if (passErr) return { error: passErr };
+  const pass = await hashPassword(temp);
+  const sessionVersion = (Number(stored.sessionVersion) || 0) + 1;
+  await redis.hset(userKey(id), { pass, sessionVersion });
+  await pushModEvent(id, { kind: 'reset', text: 'ریست رمز توسط ادمین', at: Date.now() });
+  const user = await getUserById(id);
+  if (!user) return { error: 'کاربر یافت نشد' };
+  return { user, tempPassword: temp };
 }
 
 export async function unbanUser(id: string): Promise<PublicUser | null> {
@@ -432,21 +458,40 @@ export async function listUsers(limit = 200): Promise<PublicUser[]> {
 
 export async function createSessionToken(userId: string): Promise<string> {
   const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_S;
-  const body = `${userId}.${exp}`;
+  let version = 0;
+  try {
+    const stored = redis ? await redis.hgetall<Record<string, string>>(userKey(userId)) : null;
+    version = Number(stored?.sessionVersion) || 0;
+  } catch {}
+  const body = `${userId}.${exp}.${version}`;
   return `${body}.${await sign(body)}`;
 }
 
 export async function verifySessionToken(token: string | undefined): Promise<string | null> {
   if (!token) return null;
-  const [id, exp, sig] = token.split('.');
-  if (!id || !exp || !sig) return null;
+  const parts = token.split('.');
+  // قالب تازه: id.exp.version.sig — قالب قدیمی id.exp.sig نسخه ۰ حساب می‌شود
+  const [id, exp] = parts;
+  const version = parts.length === 4 ? Number(parts[2]) || 0 : 0;
+  const sig = parts[parts.length - 1];
+  if (!id || !exp || !sig || parts.length < 3 || parts.length > 4) return null;
   const expNum = Number(exp);
   if (!Number.isFinite(expNum) || expNum < Date.now() / 1000) return null;
-  const expected = await sign(`${id}.${exp}`);
+  const body = parts.length === 4 ? `${id}.${exp}.${version}` : `${id}.${exp}`;
+  const expected = await sign(body);
   if (expected.length !== sig.length) return null;
   let diff = 0;
   for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ sig.charCodeAt(i);
-  return diff === 0 ? id : null;
+  if (diff !== 0) return null;
+  // بعد از ریست رمز، نسخه سشن عوض می‌شود و توکن‌های قبلی باطل‌اند
+  try {
+    if (redis) {
+      const stored = await redis.hgetall<Record<string, string>>(userKey(id));
+      if (!stored || !stored.id) return null;
+      if ((Number(stored.sessionVersion) || 0) !== version) return null;
+    }
+  } catch {}
+  return id;
 }
 
 export function sessionCookie(token: string, host: string | null) {
