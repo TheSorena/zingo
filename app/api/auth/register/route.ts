@@ -44,8 +44,12 @@ export async function POST(request: NextRequest) {
 
     const created = await createUser(body.name, body.password, body?.displayName);
     if ('error' in created) {
-      const status = created.error.includes('گرفته شده') ? 409 : 503;
-      return NextResponse.json({ error: created.error }, { status });
+      // Generic message: do not reveal whether the username already exists.
+      const unavailable = created.error.includes('در دسترس نیست');
+      return NextResponse.json(
+        { error: unavailable ? created.error : 'ثبت‌نام با این مشخصات ممکن نیست؛ نام کاربری دیگری انتخاب کنید' },
+        { status: unavailable ? 503 : 400 }
+      );
     }
 
     const token = await createSessionToken(created.user.id);

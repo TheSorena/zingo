@@ -262,7 +262,7 @@ export async function createUser(
     pass,
   };
   const taken = await redis.set(nameKey(norm), id, { nx: true });
-  if (taken === null) return { error: 'این نام کاربری قبلاً گرفته شده' };
+  if (taken === null) return { error: 'ثبت‌نام با این مشخصات ممکن نیست' };
   await redis.hset(userKey(id), { ...user, vip: false } as any);
   try {
     await redis.incr(userCountKey);
